@@ -128,6 +128,7 @@ namespace FleshSqueeze.UI
 #endif
                 smr.quality = SkinQuality.Bone4;
                 smr.SetBlendShapeWeight(0, 20);
+                VerifySubdivisionReplay(smr);
                 handle = new MeshHandle(smr);
                 handle.Target = true;
                 handle.Capture();
@@ -301,6 +302,76 @@ namespace FleshSqueeze.UI
                 Assert(failed && executed == 0, "cancelled job cannot publish result");
             }
         }
+        static void VerifySubdivisionReplay(SkinnedMeshRenderer renderer)
+        {
+            var input = renderer.sharedMesh;
+            var op = new MeshOperation
+            {
+                Kind = "subdivide", Algorithm = 4, Cuts = 3,
+                Faces = new[] { 0 }, WeldGroups = new[] { 0, 1, 2, 3 },
+                InputSignature = MeshData.Signature(input),
+                InputParts = MeshData.PrepareParts(input).GetResult()
+            };
+            var output = MeshData.Subdivide(input, MeshData.ReplaySubdivision(input, op), true);
+            var loaded = MeshData.Clone(input);
+            try
+            {
+                op.OutputSignature = MeshData.Signature(output);
+                op.OutputParts = MeshData.PrepareParts(output).GetResult();
+                var poses = loaded.bindposes;
+                poses[0].m03 += .001f;
+                loaded.bindposes = poses;
+                renderer.sharedMesh = loaded;
+                using (var h = new MeshHandle(renderer))
+                {
+                    Assert(h.OriginalSignature != op.InputSignature, "fixture changes skin signature");
+                    h.Replay(new[] { op });
+                    Assert(h.Signature == op.OutputSignature && h.Basis.vertexCount == output.vertexCount,
+                        "skin-only change retains paint field key");
+                    Assert(h.Basis.bindposes[0].m03 == poses[0].m03, "replay keeps current bind poses");
+                    var basis = h.Basis;
+                    var saved = op.InputParts;
+                    op.InputParts = null;
+                    ExpectReplayFailure(h, basis, op);
+                    op.InputParts = saved;
+                    ExpectReplayFailure(h, basis, op, new MeshOperation { Kind = "basis" });
+                    ExpectReplayFailure(h, basis, op, op);
+                    var uv = loaded.uv;
+                    uv[0].x += .1f;
+                    loaded.uv = uv;
+                    ExpectReplayFailure(h, basis, op);
+                    var fullUv = new List<Vector4>();
+                    input.GetUVs(0, fullUv);
+                    loaded.SetUVs(0, fullUv);
+                    var vertices = loaded.vertices;
+                    vertices[0].x += .01f;
+                    loaded.vertices = vertices;
+                    bool rejected = false;
+                    try { h.Replay(new[] { op }); }
+                    catch (InvalidOperationException ex) { rejected = ex.Message.Contains("历史输入不匹配"); }
+                    Assert(rejected && h.Basis == basis, "geometry change cannot replace last valid mesh");
+                    loaded.vertices = input.vertices;
+                    loaded.bindposes = input.bindposes;
+                    h.Replay(new[] { op });
+                    Assert(h.Signature == op.OutputSignature, "replay rechecks candidate despite stale handle signature");
+                }
+            }
+            finally
+            {
+                renderer.sharedMesh = input;
+                MeshData.Destroy(loaded);
+                MeshData.Destroy(output);
+            }
+        }
+
+        static void ExpectReplayFailure(MeshHandle h, Mesh basis, params MeshOperation[] history)
+        {
+            bool rejected = false;
+            try { h.Replay(history); }
+            catch (InvalidOperationException ex) { rejected = ex.Message.Contains("历史输入不匹配"); }
+            Assert(rejected && h.Basis == basis, "reject unsafe replay and retain prior basis");
+        }
+
 #if KK
         static void VerifyKkProjection(ComputeShader shader)
         {

@@ -1,6 +1,6 @@
 # KK-KKS_FleshSqueeze
 
-FleshSqueeze 为 KK 和 KKS 提供局部网格细分、挤压、来源跟随与权重绘制。当前源码为 **0.1.0-preview.27**。本次更新涉及角色与场景存档、解绑再绑定、细分历史校验、Maker 输入及绘制工具。真实游戏复测和 KK 原生验证仍待完成，详见[验证清单](docs/PREVIEW27_VALIDATION.md)。
+FleshSqueeze 为 KK 和 KKS 提供局部网格细分、挤压、来源跟随与权重绘制。当前源码为 **0.1.0-preview.28**。两版同步更新了蒙皮网格细分历史回放，详见[回放规则和验证范围](docs/decisions/0008-subdivision-replay.md)。真实游戏与 KK 原生复测仍待完成。
 
 ## 开发与构建
 

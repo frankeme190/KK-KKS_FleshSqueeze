@@ -345,6 +345,46 @@ namespace FleshSqueeze.Runtime
             return string.Join(".", parts);
         }
 
+        static bool IsDigest(string value, int length)
+        {
+            if (value == null || value.Length != length) return false;
+            foreach (char c in value)
+                if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) return false;
+            return true;
+        }
+
+        static bool HasParts(string value)
+        {
+            if (value == null || value.Length != 6 * 16 + 5) return false;
+            var parts = value.Split('.');
+            return parts.Length == 6 && Array.TrueForAll(parts, p => IsDigest(p, 16));
+        }
+
+        // v3/v4 store the weld decisions. Replay expands the live skin, normals and
+        // blend shapes; no saved delta is being applied to those attributes.
+        internal static bool HasSubdivisionEvidence(MeshOperation op)
+        {
+            return op.Kind == "subdivide" && (op.Algorithm == 3 || op.Algorithm == 4) &&
+                !op.Paused && op.Bake == null && op.WeldGroups != null && op.Faces != null && op.Faces.Length > 0 &&
+                IsDigest(op.InputSignature, 64) && IsDigest(op.OutputSignature, 64) &&
+                HasParts(op.InputParts) && HasParts(op.OutputParts);
+        }
+
+        // Hash the actual replay candidate. Other plugins can finish editing the
+        // original mesh between handle creation and the first replay frame.
+        internal static bool MatchesReplaySignature(Mesh mesh, string expected, string subdivisionParts, out string actual)
+        {
+            var offsets = subdivisionParts == null ? null : new int[7];
+            var snapshot = SignatureBytes(mesh, offsets);
+            actual = HashSignature(snapshot);
+            if (actual == expected) return true;
+            if (offsets == null) return false;
+            var current = Parts(snapshot, offsets).Split('.');
+            var saved = subdivisionParts.Split('.');
+            // Positions and counts, ordered submesh indices, and all UV channels.
+            return current[0] == saved[0] && current[1] == saved[1] && current[2] == saved[2];
+        }
+
         public static string Difference(Mesh mesh, string saved)
         {
             if (string.IsNullOrEmpty(saved)) return "旧记录无分项摘要";
@@ -355,7 +395,7 @@ namespace FleshSqueeze.Runtime
             var changes = new List<string>();
             for (int i = 0; i < names.Length; i++)
                 if (i >= prior.Length || prior[i] != current[i]) changes.Add(names[i]);
-            return "差异 " + string.Join("/", changes.ToArray());
+            return changes.Count == 0 ? "分项一致，总签名不匹配" : "差异 " + string.Join("/", changes.ToArray());
         }
 
         static SignatureSnapshot SignatureBytes(Mesh mesh, int[] offsets = null)

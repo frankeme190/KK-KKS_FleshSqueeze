@@ -1,5 +1,9 @@
 # Changelog
 
+## KK/KKS preview.28
+
+同步[细分回放修复](docs/decisions/0008-subdivision-replay.md)，保留 schema 3 和已有权重键。
+
 ## KK/KKS preview.27
 
 更新角色和场景数据归属、解绑再绑定、细分校验及 Maker 输入。分开刷选与权重绘制，增加渐变、取样与笔划控制。详见[复测清单](docs/PREVIEW27_VALIDATION.md)。

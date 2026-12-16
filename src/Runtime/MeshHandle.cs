@@ -1577,6 +1577,10 @@ namespace FleshSqueeze.Runtime
 
         public IEnumerable<string> ReplaySteps(IEnumerable<MeshOperation> operations)
         {
+            var history = operations as MeshOperation[] ?? new List<MeshOperation>(operations).ToArray();
+            // Mixed bake histories and older recipes still require full identity.
+            bool subdivisionOnly = Renderer is SkinnedMeshRenderer &&
+                Array.TrueForAll(history, MeshData.HasSubdivisionEvidence);
             var candidate = MeshData.Clone(Original);
             var activations = new Dictionary<string, float>();
             WeldMap lineage = null;
@@ -1584,12 +1588,17 @@ namespace FleshSqueeze.Runtime
             try
             {
                 int stepNumber = 0;
-                string signature = OriginalSignature;
-                foreach (var op in operations)
+                string signature = OriginalSignature, previousOutput = null;
+                foreach (var op in history)
                 {
                     string context = Renderer.name + " #" + (++stepNumber) + " " + op.Kind + " v" + op.Algorithm + " " + op.Scope + " 槽 " + op.Coordinate + " id=" + op.Id;
                     yield return "检查操作 " + op.Kind;
-                    if (signature != op.InputSignature)
+                    if (previousOutput != null && previousOutput != op.InputSignature)
+                        throw new InvalidOperationException("历史输入不匹配，操作链断开，原数据保留 " + context + " 上一步输出 " + previousOutput + " 本步输入 " + op.InputSignature);
+                    bool inputMatches = signature == op.InputSignature;
+                    if (stepNumber == 1 || (subdivisionOnly && !inputMatches))
+                        inputMatches = MeshData.MatchesReplaySignature(candidate, op.InputSignature, subdivisionOnly ? op.InputParts : null, out signature);
+                    if (!inputMatches)
                         throw new InvalidOperationException("历史输入不匹配，原数据保留 " + context + " " + MeshData.Difference(candidate, op.InputParts) + " 预期 " + op.InputSignature + " 实际 " + signature + " 当前索引 " + MeshData.TopologySignature(candidate));
                     if (op.Kind == "subdivide")
                     {
@@ -1622,12 +1631,14 @@ namespace FleshSqueeze.Runtime
                     else
                         throw new InvalidOperationException("Unknown mesh operation");
                     yield return "核对网格签名";
-                    signature = MeshData.Signature(candidate);
-                    if (signature != op.OutputSignature)
+                    if (!MeshData.MatchesReplaySignature(candidate, op.OutputSignature, subdivisionOnly ? op.OutputParts : null, out signature))
                         throw new InvalidOperationException("历史输出不匹配 " + context + " " + MeshData.Difference(candidate, op.OutputParts) + " 预期 " + op.OutputSignature + " 实际 " + signature);
+                    previousOutput = op.OutputSignature;
                 }
 
-                var preparation = PrepareGeometry(candidate, signature, Workers);
+                // The verified saved output is the key used by paint fields, selections
+                // and undo. Retain it so EnsureField never resamples identical vertices.
+                var preparation = PrepareGeometry(candidate, previousOutput ?? signature, Workers);
                 while (!preparation.IsCompleted)
                     yield return "等待空间索引";
                 var geometry = preparation.GetResult();
