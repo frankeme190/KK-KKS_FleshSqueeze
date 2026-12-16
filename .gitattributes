@@ -1,0 +1,8 @@
+*.cs text eol=crlf
+*.ps1 text eol=crlf
+*.compute text eol=lf
+*.md text eol=lf whitespace=-blank-at-eol
+docs/test-results/*.txt -text whitespace=cr-at-eol,-blank-at-eof
+# Preserve research snapshots byte-for-byte for the evidence manifest.
+docs/evidence/** -text -whitespace
+*.pdf binary

@@ -1,0 +1,17 @@
+PASS KK/KKS current schema 3 shared payload exchange
+PASS KKS persistence 177 assertions (no Unity native calls)
+PASS KK persistence 191 assertions (no Unity native calls)
+PASS KKS persistence 191 assertions (no Unity native calls)
+KKS -> KK -> KKS exact uncompressed JSON SHA256 D6C9EB42B298CE673ADC6D3C69B56D22CED805B4779041440D86719B39C79A0F
+kks-start.fsq envelope SHA256 130865DDF634A84C6B95480B39D12FC938E1EE37FB9A89531B48451AE688B0BB
+kks-via-kk.fsq envelope SHA256 1D0146CBC3BE671B3FDABC7BE56581F557E37D35DF5B7D0D7C0F15D798EE65DC
+kks-returned.fsq envelope SHA256 130865DDF634A84C6B95480B39D12FC938E1EE37FB9A89531B48451AE688B0BB
+PASS KK persistence 177 assertions (no Unity native calls)
+PASS KKS persistence 191 assertions (no Unity native calls)
+PASS KK persistence 191 assertions (no Unity native calls)
+KK -> KKS -> KK exact uncompressed JSON SHA256 A1AA6A43F6E89DEB01E23B9AD813C8FD783C5174D903AF00976A64F4A8293954
+kk-start.fsq envelope SHA256 94876F6E97D8119486C2447F376AC7AE7E2D0BF04DCA46BBCA86DB90F50E569B
+kk-via-kks.fsq envelope SHA256 227F7F88FFEFD08AF09045E1DE8BE39BBE131912F71A42578385545879B888F3
+kk-returned.fsq envelope SHA256 94876F6E97D8119486C2447F376AC7AE7E2D0BF04DCA46BBCA86DB90F50E569B
+Verified target corrective smoothing, source groups and independent member masks, shared material marker/backups and explicit integration mode, follow/ownership policies, saved parameters, identity/coordinate semantics, basis/blendshape paired bakes, weld settings and signed-zero metadata. Native replay and actual game callbacks have separate reports.
+The .NET 2.0 and 4.x compression implementations can emit different deflate bytes. The JSON payload is compared byte-for-byte by SHA256 after decompression; no numeric tolerance or field dropping is allowed.

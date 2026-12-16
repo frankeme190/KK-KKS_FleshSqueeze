@@ -1,0 +1,352 @@
+#pragma kernel RefitTargetLeaves
+#pragma kernel RefitTargetParents
+#pragma kernel RefitCoverLeaves
+#pragma kernel RefitCoverParents
+#pragma kernel Project
+#pragma kernel FilterFaces
+#pragma kernel DistanceCurve
+#pragma kernel Blur
+#pragma kernel Compose
+#pragma kernel OutputPositions
+#pragma kernel OutputNormals
+#pragma kernel ClearSum
+#pragma kernel AddResult
+#pragma kernel AddCpuDelta
+#pragma kernel FinalizeSum
+#pragma kernel CorrectTargetDelta
+#pragma kernel ResolveTargetCorrection
+#pragma kernel FollowNearest
+
+
+struct Node {float3 Min;int Start;float3 Max;int Count;int Left;int Right;int Depth;int Padding;};
+struct Result {float3 Delta;float Preview;float Distance;float Scalar;int Covered;int Padding;};
+struct Bone {float4 R0;float4 R1;float4 R2;};
+struct Vertex {float3 Position;float3 Normal;float4 Tangent;float3 Display;float3 PickNormal;float3 Delta;uint Changed;};
+struct CroppedFace {float3 A;int Count;float3 B;int Padding0;float3 C;int Padding1;float3 D;int Padding2;};
+RWStructuredBuffer<Node> _TargetNodes,_CoverNodes;
+StructuredBuffer<int> _TargetFaces,_CoverFaces,_TargetTriangles,_SourceTriangles;
+StructuredBuffer<float3> _TargetPositions,_TargetNormals,_SourcePositions;
+RWStructuredBuffer<float3> _Projected;
+StructuredBuffer<CroppedFace> _CroppedFaces;
+RWStructuredBuffer<CroppedFace> _CroppedFacesWrite;
+StructuredBuffer<float> _Pressure,_Protection;
+RWStructuredBuffer<int> _FaceMask,_Covered;
+RWStructuredBuffer<int> _ProjectionSeeds,_FilterSeeds,_DistanceSeeds;
+StructuredBuffer<int2> _NeighborRanges;
+StructuredBuffer<int> _Neighbors;
+RWStructuredBuffer<float> _Raw,_Distance,_PressureAt;
+StructuredBuffer<float> _ScalarRead;
+RWStructuredBuffer<float> _ScalarWrite;
+RWStructuredBuffer<Result> _Results;
+StructuredBuffer<float3> _RestPositions,_RestNormals,_ShadingReference;
+StructuredBuffer<float4> _RestTangents;
+StructuredBuffer<int2> _BoneRanges,_FaceRanges;
+StructuredBuffer<int> _BoneIndices,_IncidentFaces;
+StructuredBuffer<float> _BoneWeights;
+StructuredBuffer<Bone> _Bones;
+StructuredBuffer<float3> _Delta;
+RWStructuredBuffer<Vertex> _Output;
+RWStructuredBuffer<float3> _Sum;
+RWStructuredBuffer<float3> _FinalSum;
+StructuredBuffer<int2> _WeldRanges;
+StructuredBuffer<int> _WeldMembers;
+RWStructuredBuffer<uint> _OutputChanged;
+float _TotalLimit;
+StructuredBuffer<float3> _CorrectionBase,_CorrectionRead;
+RWStructuredBuffer<float3> _CorrectionWrite;
+StructuredBuffer<int2> _CorrectionRanges;
+StructuredBuffer<int> _CorrectionNeighbors;
+float _CorrectionStep,_CorrectionStrength,_CorrectionMaximumChange;
+StructuredBuffer<float3> _CpuDelta;
+int _TargetCount,_TargetFaceCount,_TargetNodeCount,_SourceCount,_SourceFaceCount,_CoverNodeCount,_RefitDepth;
+int _HasPressure,_HasProtection,_UsePressure,_UseProtection,_InvertProtection,_Polynomial,_Iterations,_ClipPressure;
+int _IsSkinned,_MaxInfluences,_HasTangents,_PickNeeded;
+float _Strength,_Depth,_Bulge,_Transition,_Width,_Projection,_Smoothing,_Exponent,_OuterFeather;
+float Inf(){return asfloat(0x7f800000);}
+float3 SafeNormal(float3 v){float length=sqrt(dot(v,v));return length>1e-20?v/length:float3(0,0,0);}
+float3 RotateFrame(float3 value,float3 from,float3 to)
+{
+    if(dot(from,from)<1e-20||dot(to,to)<1e-20)return value;
+    from=SafeNormal(from);to=SafeNormal(to);float d=clamp(dot(from,to),-1,1);
+    if(d>.999999)return value;
+    if(d<-.99999){float3 axis=SafeNormal(cross(from,abs(from.x)<.9?float3(1,0,0):float3(0,1,0)));return axis*(2*dot(axis,value))-value;}
+    float3 c=cross(from,to);return value+cross(c,value)+cross(c,cross(c,value))/(1+d);
+}
+float3 CornerNormal(float3 a,float3 b,float3 c)
+{
+    float3 u=b-a,v=c-a,n=cross(u,v);float length=sqrt(dot(n,n));
+    return length>1e-20?n*(atan2(length,dot(u,v))/length):float3(0,0,0);
+}
+[numthreads(64,1,1)]void ClearSum(uint id:SV_DispatchThreadID){if(id==0)_OutputChanged[0]=0;if(id<(uint)_TargetCount)_Sum[id]=0;}
+[numthreads(64,1,1)]void AddResult(uint id:SV_DispatchThreadID){if(id<(uint)_TargetCount)_Sum[id]+=_Results[id].Delta;}
+[numthreads(64,1,1)]void AddCpuDelta(uint id:SV_DispatchThreadID){if(id<(uint)_TargetCount)_Sum[id]+=_CpuDelta[id];}
+[numthreads(64,1,1)]void FinalizeSum(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_TargetCount)return;
+    int2 range=_WeldRanges[id];float3 d=_Sum[id];
+    if(range.y>0){d=0;for(int i=0;i<range.y;i++)d+=_Sum[_WeldMembers[range.x+i]];d/=range.y;}
+    float length=sqrt(dot(d,d));if(_TotalLimit>0&&length>_TotalLimit)d*=_TotalLimit/length;
+    _FinalSum[id]=d;if(dot(d,d)>1e-24)InterlockedOr(_OutputChanged[0],1);
+}
+[numthreads(64,1,1)]void CorrectTargetDelta(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_TargetCount)return;
+    float3 value=_CorrectionRead[id];int2 row=_CorrectionRanges[id];
+    if(dot(_CorrectionBase[id],_CorrectionBase[id])>1e-24&&row.y>0)
+    {
+        float3 mean=0;for(int i=0;i<row.y;i++)mean+=_CorrectionRead[_CorrectionNeighbors[row.x+i]];
+        value+=(mean/row.y-value)*_CorrectionStep;
+    }
+    _CorrectionWrite[id]=value;
+}
+[numthreads(64,1,1)]void ResolveTargetCorrection(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_TargetCount)return;
+    float3 d=_FinalSum[id],change=_CorrectionRead[id]-d;
+    float bound=length(d)*_CorrectionMaximumChange,amount=length(change);
+    if(bound>0&&amount>bound)change*=bound/amount;
+    d+=change*_CorrectionStrength;
+    float size=length(d);if(_TotalLimit>0&&size>_TotalLimit)d*=_TotalLimit/size;
+    _FinalSum[id]=d;if(dot(d,d)>1e-24)InterlockedOr(_OutputChanged[0],1);
+}
+float S5(float x){x=saturate(x);return x*x*x*(x*(x*6-15)+10);}
+float3 Segment(float3 p,float3 a,float3 b,int edge,out float3 bary){float3 d=b-a;float den=dot(d,d);float t=den>1e-24?saturate(dot(p-a,d)/den):0;bary=edge==0?float3(1-t,t,0):edge==1?float3(0,1-t,t):float3(t,0,1-t);return a+d*t;}
+float3 Closest(float3 p,float3 a,float3 b,float3 c,out float3 bary)
+{
+    float3 ab=b-a,ac=c-a,crossed=cross(ab,ac);
+    if(dot(crossed,crossed)<=1e-24){float3 ba=0,bb=0,bc=0;float3 x=Segment(p,a,b,0,ba),y=Segment(p,b,c,1,bb),z=Segment(p,c,a,2,bc);float dx=dot(p-x,p-x),dy=dot(p-y,p-y),dz=dot(p-z,p-z);if(dx<=dy&&dx<=dz){bary=ba;return x;}if(dy<=dz){bary=bb;return y;}bary=bc;return z;}
+    float3 ap=p-a;float d1=dot(ab,ap),d2=dot(ac,ap);if(d1<=0&&d2<=0){bary=float3(1,0,0);return a;}
+    float3 bp=p-b;float d3=dot(ab,bp),d4=dot(ac,bp);if(d3>=0&&d4<=d3){bary=float3(0,1,0);return b;}
+    float vc=d1*d4-d3*d2;if(vc<=0&&d1>=0&&d3<=0){float v=d1/(d1-d3);bary=float3(1-v,v,0);return a+ab*v;}
+    float3 cp=p-c;float d5=dot(ab,cp),d6=dot(ac,cp);if(d6>=0&&d5<=d6){bary=float3(0,0,1);return c;}
+    float vb=d5*d2-d1*d6;if(vb<=0&&d2>=0&&d6<=0){float w=d2/(d2-d6);bary=float3(1-w,0,w);return a+ac*w;}
+    float va=d3*d6-d5*d4;if(va<=0&&d4-d3>=0&&d5-d6>=0){float w=(d4-d3)/((d4-d3)+(d5-d6));bary=float3(0,1-w,w);return b+(c-b)*w;}
+    float inv=1/(va+vb+vc),v2=vb*inv,w2=vc*inv;bary=float3(1-v2-w2,v2,w2);return a+ab*v2+ac*w2;
+}
+float BoxDistance(float3 p,Node n){float3 d=max(n.Min-p,max(float3(0,0,0),p-n.Max));return dot(d,d);}
+struct FollowHit {int Face;float3 Position;float3 Barycentric;float DistanceSquared;};
+StructuredBuffer<float3> _FollowPoints;
+RWStructuredBuffer<FollowHit> _FollowHits;
+RWStructuredBuffer<int> _FollowSeeds;
+int _FollowCount;
+float _FollowRange;
+float4 _FollowX,_FollowY,_FollowZ;
+float3 FollowPoint(float3 p){return float3(dot(_FollowX,float4(p,1)),dot(_FollowY,float4(p,1)),dot(_FollowZ,float4(p,1)));}
+float FollowBoxDistance(float3 p,Node n)
+{
+    float3 center=FollowPoint((n.Min+n.Max)*.5),e=(n.Max-n.Min)*.5;
+    float3 extent=float3(dot(abs(_FollowX.xyz),e),dot(abs(_FollowY.xyz),e),dot(abs(_FollowZ.xyz),e));
+    // Outward rounding protects candidates at transformed box boundaries.
+    extent+=max(abs(center)+extent,1e-6)*2e-6;
+    float3 d=max(abs(p-center)-extent,0);return dot(d,d);
+}
+void FollowTriangle(float3 p,int face,inout FollowHit hit)
+{
+    int k=face*3;float3 bary;
+    float3 closest=Closest(p,FollowPoint(_TargetPositions[_TargetTriangles[k]]),FollowPoint(_TargetPositions[_TargetTriangles[k+1]]),FollowPoint(_TargetPositions[_TargetTriangles[k+2]]),bary);
+    float d=dot(p-closest,p-closest);
+    if(d<hit.DistanceSquared||(d==hit.DistanceSquared&&(hit.Face<0||face<hit.Face)))
+    {hit.Face=face;hit.Position=closest;hit.Barycentric=bary;hit.DistanceSquared=d;}
+}
+[numthreads(64,1,1)]void FollowNearest(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_FollowCount)return;
+    float3 p=_FollowPoints[id];FollowHit hit;hit.Face=-1;hit.Position=p;hit.Barycentric=0;hit.DistanceSquared=_FollowRange*_FollowRange;
+    if(_TargetFaceCount>0)
+    {
+        int seed=_FollowSeeds[id];if(seed>=0&&seed<_TargetFaceCount)FollowTriangle(p,seed,hit);
+        int stack[64];int top=0;stack[top++]=0;
+        [loop]while(top>0)
+        {
+            Node n=_TargetNodes[stack[--top]];if(FollowBoxDistance(p,n)>hit.DistanceSquared)continue;
+            if(n.Count==0)
+            {
+                float a=FollowBoxDistance(p,_TargetNodes[n.Left]),b=FollowBoxDistance(p,_TargetNodes[n.Right]);
+                if(a<b){if(b<=hit.DistanceSquared)stack[top++]=n.Right;if(a<=hit.DistanceSquared)stack[top++]=n.Left;}
+                else{if(a<=hit.DistanceSquared)stack[top++]=n.Left;if(b<=hit.DistanceSquared)stack[top++]=n.Right;}
+            }
+            else [loop]for(int i=n.Start;i<n.Start+n.Count;i++)FollowTriangle(p,_TargetFaces[i],hit);
+        }
+    }
+    _FollowHits[id]=hit;_FollowSeeds[id]=hit.Face;
+}
+float3 QueryTriangle(float3 queryPoint,int face,bool cover,out float3 bary)
+{
+    if(cover&&_ClipPressure!=0)
+    {
+        CroppedFace region=_CroppedFaces[face];
+        float3 first=Closest(queryPoint,region.A,region.B,region.C,bary);
+        if(region.Count==4)
+        {
+            float3 secondBary;float3 second=Closest(queryPoint,region.A,region.C,region.D,secondBary);
+            if(dot(queryPoint-second,queryPoint-second)<dot(queryPoint-first,queryPoint-first)){bary=secondBary;return second;}
+        }
+        return first;
+    }
+    int k=face*3;
+    int a=cover?_SourceTriangles[k]:_TargetTriangles[k],b=cover?_SourceTriangles[k+1]:_TargetTriangles[k+1],c=cover?_SourceTriangles[k+2]:_TargetTriangles[k+2];
+    float3 p0=cover?_Projected[a]:_TargetPositions[a],p1=cover?_Projected[b]:_TargetPositions[b],p2=cover?_Projected[c]:_TargetPositions[c];
+    return Closest(queryPoint,p0,p1,p2,bary);
+}
+int Nearest(float3 queryPoint,float maximum,bool cover,int seed,out float3 position,out float3 bary,out float best)
+{
+    position=queryPoint;bary=float3(0,0,0);best=maximum*maximum;int found=-1;if((cover?_SourceFaceCount:_TargetFaceCount)==0)return found;
+    if(seed>=0&&seed<(cover?_SourceFaceCount:_TargetFaceCount)&&(!cover||_FaceMask[seed]!=0))
+    {
+        float3 bar;float3 p=QueryTriangle(queryPoint,seed,cover,bar);float d=dot(queryPoint-p,queryPoint-p);
+        if(d<=best){best=d;found=seed;position=p;bary=bar;}
+    }
+    int stack[64];int top=0;stack[top++]=0;
+    [loop]while(top>0)
+    {
+        int id=stack[--top];Node n;if(cover)n=_CoverNodes[id];else n=_TargetNodes[id];if(BoxDistance(queryPoint,n)>best)continue;
+        if(n.Count==0)
+        {
+            Node left,right;if(cover){left=_CoverNodes[n.Left];right=_CoverNodes[n.Right];}else{left=_TargetNodes[n.Left];right=_TargetNodes[n.Right];}
+            float a=BoxDistance(queryPoint,left),b=BoxDistance(queryPoint,right);
+            if(a<b){if(b<=best)stack[top++]=n.Right;if(a<=best)stack[top++]=n.Left;}
+            else{if(a<=best)stack[top++]=n.Left;if(b<=best)stack[top++]=n.Right;}
+            continue;
+        }
+        [loop]for(int i=n.Start;i<n.Start+n.Count;i++)
+        {
+            int face=cover?_CoverFaces[i]:_TargetFaces[i];if(cover&&_FaceMask[face]==0)continue;float3 bar;
+            float3 closest=QueryTriangle(queryPoint,face,cover,bar);float d=dot(queryPoint-closest,queryPoint-closest);
+            if(d<best||(d==best&&(found<0||face<found))){best=d;found=face;position=closest;bary=bar;}
+        }
+    }
+    return found;
+}
+[numthreads(64,1,1)]void RefitTargetLeaves(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_TargetNodeCount)return;Node n=_TargetNodes[id];if(n.Count==0)return;float3 lo=Inf(),hi=-Inf();
+    for(int i=n.Start;i<n.Start+n.Count;i++)for(int j=0;j<3;j++){float3 p=_TargetPositions[_TargetTriangles[_TargetFaces[i]*3+j]];lo=min(lo,p);hi=max(hi,p);}n.Min=lo;n.Max=hi;_TargetNodes[id]=n;
+}
+[numthreads(64,1,1)]void RefitTargetParents(uint id:SV_DispatchThreadID){if(id>=(uint)_TargetNodeCount)return;Node n=_TargetNodes[id];if(n.Count!=0||n.Depth!=_RefitDepth)return;n.Min=min(_TargetNodes[n.Left].Min,_TargetNodes[n.Right].Min);n.Max=max(_TargetNodes[n.Left].Max,_TargetNodes[n.Right].Max);_TargetNodes[id]=n;}
+[numthreads(64,1,1)]void RefitCoverLeaves(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_CoverNodeCount)return;Node n=_CoverNodes[id];if(n.Count==0)return;float3 lo=Inf(),hi=-Inf();
+    for(int i=n.Start;i<n.Start+n.Count;i++)
+    {
+        int face=_CoverFaces[i];if(_FaceMask[face]==0)continue;
+        if(_ClipPressure!=0)
+        {
+            CroppedFace r=_CroppedFaces[face];lo=min(lo,min(r.A,min(r.B,r.C)));hi=max(hi,max(r.A,max(r.B,r.C)));
+            if(r.Count==4){lo=min(lo,r.D);hi=max(hi,r.D);}
+        }
+        else for(int j=0;j<3;j++){float3 p=_Projected[_SourceTriangles[face*3+j]];lo=min(lo,p);hi=max(hi,p);}
+    }
+    n.Min=lo;n.Max=hi;_CoverNodes[id]=n;
+}
+[numthreads(64,1,1)]void RefitCoverParents(uint id:SV_DispatchThreadID){if(id>=(uint)_CoverNodeCount)return;Node n=_CoverNodes[id];if(n.Count!=0||n.Depth!=_RefitDepth)return;n.Min=min(_CoverNodes[n.Left].Min,_CoverNodes[n.Right].Min);n.Max=max(_CoverNodes[n.Left].Max,_CoverNodes[n.Right].Max);_CoverNodes[id]=n;}
+[numthreads(64,1,1)]void Project(uint id:SV_DispatchThreadID){if(id>=(uint)_SourceCount)return;float3 closest,bary;float distance;int face=Nearest(_SourcePositions[id],Inf(),false,_ProjectionSeeds[id],closest,bary,distance);_ProjectionSeeds[id]=face;_Projected[id]=face>=0?closest:_SourcePositions[id];}
+float3 RegionPoint(CroppedFace r,int i){return i==0?r.A:i==1?r.B:i==2?r.C:r.D;}
+void AddRegionPoint(inout CroppedFace r,float3 p)
+{
+    if(r.Count>0&&all(RegionPoint(r,r.Count-1)==p))return;
+    if(r.Count==0)r.A=p;else if(r.Count==1)r.B=p;else if(r.Count==2)r.C=p;else r.D=p;r.Count++;
+}
+void RegionEdge(inout CroppedFace r,float3 a,float3 b,bool insideA,bool insideB)
+{
+    if(insideA!=insideB)AddRegionPoint(r,(a+b)*.5);
+    if(insideB)AddRegionPoint(r,b);
+}
+float3 ProjectRegionPoint(float3 p,int a,int b,int c)
+{
+    if(all(p==_SourcePositions[a]))return _Projected[a];
+    if(all(p==_SourcePositions[b]))return _Projected[b];
+    if(all(p==_SourcePositions[c]))return _Projected[c];
+    float3 closest,bary;float distance;int face=Nearest(p,Inf(),false,-1,closest,bary,distance);
+    return face>=0?closest:p;
+}
+[numthreads(64,1,1)]void FilterFaces(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_SourceFaceCount)return;
+    if(_ClipPressure!=0)
+    {
+        CroppedFace r=(CroppedFace)0;
+        if(_HasPressure!=0)
+        {
+            int k=id*3,a=_SourceTriangles[k],b=_SourceTriangles[k+1],c=_SourceTriangles[k+2];
+            float3 pa=_SourcePositions[a],pb=_SourcePositions[b],pc=_SourcePositions[c];
+            bool ia=_Pressure[a]>0,ib=_Pressure[b]>0,ic=_Pressure[c]>0;
+            if(ia&&ib&&ic){r.A=pa;r.B=pb;r.C=pc;r.Count=3;}
+            else{RegionEdge(r,pc,pa,ic,ia);RegionEdge(r,pa,pb,ia,ib);RegionEdge(r,pb,pc,ib,ic);if(r.Count>1&&all(RegionPoint(r,r.Count-1)==r.A))r.Count--;}
+            if(r.Count>=3)
+            {
+                float3 center=(r.A+r.B+r.C+(r.Count==4?r.D:float3(0,0,0)))/r.Count;
+                float3 closest,bary;float distance;int face=Nearest(center,Inf(),false,_FilterSeeds[id],closest,bary,distance);_FilterSeeds[id]=face;
+                if(face<0||distance>=_Projection*_Projection)r.Count=0;
+                else
+                {
+                    r.A=ProjectRegionPoint(r.A,a,b,c);r.B=ProjectRegionPoint(r.B,a,b,c);r.C=ProjectRegionPoint(r.C,a,b,c);
+                    if(r.Count==4)r.D=ProjectRegionPoint(r.D,a,b,c);
+                }
+            }
+            else r.Count=0;
+        }
+        _CroppedFacesWrite[id]=r;_FaceMask[id]=r.Count>=3?1:0;
+        if(r.Count>=3)InterlockedAdd(_Covered[0],1);
+        return;
+    }
+    bool keep=true;if(_UsePressure!=0){keep=_HasPressure!=0;if(keep){int k=id*3,a=_SourceTriangles[k],b=_SourceTriangles[k+1],c=_SourceTriangles[k+2];float average=(_Pressure[a]+_Pressure[b]+_Pressure[c])/3;float3 closest,bary;float distance;int face=Nearest((_SourcePositions[a]+_SourcePositions[b]+_SourcePositions[c])/3,Inf(),false,_FilterSeeds[id],closest,bary,distance);_FilterSeeds[id]=face;keep=average>1e-6&&face>=0&&distance<_Projection*_Projection;}}
+    _FaceMask[id]=keep?1:0;if(keep)InterlockedAdd(_Covered[0],1);
+}
+float FeatherDistance(float d,out float feather)
+{
+    feather=1;
+    if(_OuterFeather>0)
+    {
+        float r=max(_Transition,1e-6),w=max(_Width,1e-6),start=r+w*.5;
+        if(_Polynomial!=0){float n=clamp(_Exponent,1.1,24);start=(r+w)*(1-pow(1/(2*n),1/(n-1)));}
+        if(d>=r+w+_OuterFeather){feather=0;return r+w;}
+        if(d>start){float span=max(r+w-start,1e-12),extended=span+_OuterFeather,x=d-start;feather=S5(1-x/extended);d=start+x/(1+(1/span-1/extended)*x);}
+    }
+    return d;
+}
+float Curve(float d)
+{
+    float feather;d=FeatherDistance(d,feather);
+    float r=max(_Transition,1e-6),w=max(_Width,1e-6);if(d>=r+w||_Strength<=0)return 0;
+    if(_Polynomial!=0){float n=clamp(_Exponent,1.1,24),x=saturate(1-d/(r+w));float f=x-2*pow(x,n),peak=pow(1/(2*n),1/(n-1))*(1-1/n);return (_Depth*min(f,0)+_Bulge*max(f,0)/peak)*_Strength*feather;}
+    float t=saturate((d-r)/w);return(-_Depth*(1-S5(d/r))+_Bulge*16*t*t*(1-t)*(1-t))*_Strength*feather;
+}
+[numthreads(64,1,1)]void DistanceCurve(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_TargetCount)return;float3 closest,bary;float squared;int face=Nearest(_TargetPositions[id],max(_Transition,1e-6)+max(_Width,1e-6)+_OuterFeather,true,_DistanceSeeds[id],closest,bary,squared);_DistanceSeeds[id]=face;
+    float d=face>=0?sqrt(squared):Inf();float raw=face>=0?Curve(d):0,pressure=1;if(_UsePressure!=0&&_ClipPressure==0){if(face<0)pressure=0;else{int k=face*3;pressure=saturate(_Pressure[_SourceTriangles[k]]*bary.x+_Pressure[_SourceTriangles[k+1]]*bary.y+_Pressure[_SourceTriangles[k+2]]*bary.z);}}
+    _Raw[id]=raw;_ScalarWrite[id]=raw;_Distance[id]=d;_PressureAt[id]=pressure;
+}
+[numthreads(64,1,1)]void Blur(uint id:SV_DispatchThreadID){if(id>=(uint)_TargetCount)return;int2 range=_NeighborRanges[id];float sum=_ScalarRead[id];for(int i=0;i<range.y;i++)sum+=_ScalarRead[_Neighbors[range.x+i]];_ScalarWrite[id]=sum/(range.y+1);}
+[numthreads(64,1,1)]void Compose(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_TargetCount)return;float d=_Distance[id],r=max(_Transition,1e-6),w=max(_Width,1e-6),range=r+w+_OuterFeather,edge=.5*min(r,w)+_OuterFeather,e=d<range?1-S5((d-(range-edge))/edge):0;
+    float g=1;if(_UseProtection!=0&&_HasProtection!=0)g=_InvertProtection!=0?saturate(_Protection[id]):1-saturate(_Protection[id]);
+    float q=(_Raw[id]+(_Iterations>0?_Smoothing:0)*(_ScalarRead[id]*e-_Raw[id]))*_PressureAt[id]*g;
+    Result result;result.Delta=_TargetNormals[id]*q;result.Preview=(_Strength>0&&d<range?(_OuterFeather>0?S5(1-(d-r)/(w+_OuterFeather)):1-S5((d-r)/w)):0)*_PressureAt[id]*g;result.Distance=d;result.Scalar=q;result.Covered=_Covered[0];result.Padding=0;_Results[id]=result;
+}
+float3 InverseSkin(uint id,float3 directionValue)
+{
+    if(_IsSkinned==0)return directionValue;int2 range=_BoneRanges[id];int count=min(range.y,_MaxInfluences);float3 a=0,b=0,c=0;float total=0;
+    for(int i=0;i<count;i++){int k=range.x+i;float w=_BoneWeights[k];Bone m=_Bones[_BoneIndices[k]];a+=m.R0.xyz*w;b+=m.R1.xyz*w;c+=m.R2.xyz*w;total+=w;}
+    if(total<1e-8)return directionValue;a/=total;b/=total;c/=total;float3 c0=cross(b,c),c1=cross(c,a),c2=cross(a,b);float determinant=dot(a,c0);
+    if(abs(determinant)<1e-8)return float3(Inf(),Inf(),Inf());return(c0*directionValue.x+c1*directionValue.y+c2*directionValue.z)/determinant;
+}
+[numthreads(64,1,1)]void OutputPositions(uint id:SV_DispatchThreadID){if(id>=(uint)_TargetCount)return;Vertex v;v.Delta=_Delta[id];v.Position=(_IsSkinned!=0?_RestPositions[id]:_TargetPositions[id])+InverseSkin(id,v.Delta);v.Display=_TargetPositions[id]+v.Delta;v.Normal=_IsSkinned!=0?_RestNormals[id]:_TargetNormals[id];v.Tangent=_RestTangents[id];v.PickNormal=_TargetNormals[id];v.Changed=_OutputChanged[0];_Output[id]=v;}
+[numthreads(64,1,1)]void OutputNormals(uint id:SV_DispatchThreadID)
+{
+    if(id>=(uint)_TargetCount||_OutputChanged[0]==0)return;
+    int2 range=_FaceRanges[id];float3 before=0,after=0,pickBefore=0,pickAfter=0;
+    for(int i=0;i<range.y;i++)
+    {
+        int k=_IncidentFaces[range.x+i]*3,a=_TargetTriangles[k],b=_TargetTriangles[k+1],c=_TargetTriangles[k+2];
+        if(b==(int)id){int old=a;a=b;b=c;c=old;}else if(c==(int)id){int old=c;c=b;b=a;a=old;}
+        after+=CornerNormal(_Output[a].Position,_Output[b].Position,_Output[c].Position);
+        if(_IsSkinned==0)before+=CornerNormal(_TargetPositions[a],_TargetPositions[b],_TargetPositions[c]);
+        if(_PickNeeded!=0){pickBefore+=CornerNormal(_TargetPositions[a],_TargetPositions[b],_TargetPositions[c]);pickAfter+=CornerNormal(_Output[a].Display,_Output[b].Display,_Output[c].Display);}
+    }
+    before=_IsSkinned!=0?_ShadingReference[id]:SafeNormal(before);after=SafeNormal(after);
+    Vertex v=_Output[id];v.Normal=SafeNormal(RotateFrame(_IsSkinned!=0?_RestNormals[id]:_TargetNormals[id],before,after));
+    v.PickNormal=_PickNeeded!=0?SafeNormal(RotateFrame(_TargetNormals[id],SafeNormal(pickBefore),SafeNormal(pickAfter))):_TargetNormals[id];
+    if(_HasTangents!=0){float3 t=RotateFrame(_RestTangents[id].xyz,before,after);t=SafeNormal(t-v.Normal*dot(v.Normal,t));v.Tangent=float4(t,_RestTangents[id].w);}_Output[id]=v;
+}

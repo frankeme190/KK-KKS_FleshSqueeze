@@ -1,0 +1,44 @@
+flat max error=1.16415322E-10
+smooth max error=2.32830644E-10
+curved max error=4.79992657E-10
+polynomial max error=2.91038305E-10
+pressure_ramp max error=2.32830644E-10
+pressure_face_domain max error=2.32830644E-10
+pressure_face_sparse max error=2.32830644E-10
+protection max error=1.16415322E-10
+inverted max error=1.16415322E-10
+zero max error=0
+far_off max error=2.32830644E-10
+far_on max error=0
+degenerate max error=2.32830644E-10
+scaled max error=4.65661287E-10
+missing_protection max error=2.32830644E-10
+default_v2 max error=1.16415322E-10
+cloth_far_pressure_off max error=1.16415322E-10
+polynomial_original max error=3.49245965E-10
+pressure_half max error=1.16415322E-10
+cloth_far_pressure_on max error=0
+pressure_zero max error=0
+protection_quarter max error=5.82076609E-11
+protection_inverted max error=2.91038305E-11
+missing_protection_inverted max error=1.16415322E-10
+strength_zero max error=0
+exponent_min max error=2.32830644E-10
+exponent_max max error=2.32830644E-10
+zero_depth max error=1.16415322E-10
+zero_bulge max error=2.32830644E-10
+tiny_widths max error=1.16415322E-10
+FOLLOW DETAIL level=1 vertices=81 budget=16 error=7.01383409E-16
+FOLLOW DETAIL level=1 vertices=81 budget=256 error=7.67988251E-09
+FOLLOW DETAIL level=2 vertices=289 budget=16 error=1.16415322E-10
+FOLLOW DETAIL level=2 vertices=289 budget=256 error=7.01383409E-16
+FOLLOW DETAIL level=3 vertices=1089 budget=16 error=4.65661287E-10
+FOLLOW DETAIL level=3 vertices=1089 budget=256 error=5.82076609E-11
+FOLLOW ANALYTIC budget=16 error=8.99341313E-09
+FOLLOW ANALYTIC budget=24 error=8.99341313E-09
+FOLLOW ANALYTIC budget=25 error=1.1068642E-08
+FOLLOW ANALYTIC budget=26 error=1.1068642E-08
+FOLLOW ANALYTIC budget=256 error=1.1068642E-08
+FOLLOW CONFLICT closed=True old contact=0.0021822213 balanced=0.0021380112 old volume=1.8947807E-08 volume=1.4400333E-06
+DENSITY center spread old=0.0041454993188381195 area=0.0007661506533622742
+PASS 107979 assertions
