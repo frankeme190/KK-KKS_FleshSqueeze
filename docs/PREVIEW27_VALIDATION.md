@@ -10,11 +10,11 @@
 
 |项目|结果|
 |---|---|
-|[双版本构建](test-results/cross-build.txt)|主程序及 Studio API 均编译通过|
-|[核心](test-results/core.txt)|107979 项断言通过|
-|[双向数据](test-results/cross-game-data.txt)|schema 3 双向往返，解压 JSON 校验一致。仅覆盖插件数据|
-|[KKS 隔离宿主](test-results/unity-ui.txt)|Unity 2019.4.9f1 通过 2526 项断言，包含模拟输入。未测真实鼠标和整机帧率|
-|[KK 隔离宿主](test-results/kk-ui.txt)|CLR 2 测试程序集编译通过，Unity 5.6.2f1 批处理许可证激活失败，未执行|
+|双版本构建|主程序及 Studio API 均编译通过|
+|核心|107979 项断言通过|
+|双向数据|schema 3 双向往返，解压 JSON 校验一致。仅覆盖插件数据|
+|KKS 隔离宿主|Unity 2019.4.9f1 通过 2526 项断言，包含模拟输入。未测真实鼠标和整机帧率|
+|KK 隔离宿主|CLR 2 测试程序集编译通过，Unity 5.6.2f1 批处理许可证激活失败，未执行|
 
 ## 游戏复测顺序
 
@@ -29,5 +29,3 @@
 ## 异常记录
 
 提供游戏版本、插件启动版本和路径、实例与槽号、最短步骤、首条报错、诊断信息和 BepInEx/LogOutput.log 相关段。解码失败时检查 BepInEx/config/FleshSqueeze/Recovery/failed-*.fsq。该文件只保留失败的插件载荷，写盘也可能失败。插件保护无法阻止宿主覆盖卡文件。
-
-包 SHA256 为 13f162a992fa4fc2f3d0f3996dba29cc6d254a1e89e90f5d16e6a36f211d9ad8。

@@ -1,1 +1,0 @@
-BLOCKED Unity 5.6.2f1 license activation failed in batch mode. See kk-ui.log. Compile-only passed.
